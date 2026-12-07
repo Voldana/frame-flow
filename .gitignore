@@ -1,0 +1,11 @@
+build/
+out/
+.vs/
+.vscode/
+.idea/
+CMakeUserPresets.json
+compile_commands.json
+
+# Videos are large: generate them, don't commit them.
+data/*
+!data/README.md
