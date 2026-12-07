@@ -8,7 +8,7 @@
 namespace ff::gpu {
 namespace {
 
-constexpr dim3 kBlock(32, 8); // 32 threads along x: each warp reads one contiguous row segment.
+const dim3 kBlock(32, 8); // 32 threads along x: each warp reads one contiguous row segment.
 
 dim3 gridFor(Size size, dim3 block = kBlock) {
     return dim3((static_cast<unsigned>(size.width) + block.x - 1) / block.x,
