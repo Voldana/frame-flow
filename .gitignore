@@ -9,3 +9,7 @@ compile_commands.json
 # Videos are large: generate them, don't commit them.
 data/*
 !data/README.md
+
+# Third-party downloads (ONNX Runtime, cuDNN) and models: see the README.
+third_party/
+models/*.onnx

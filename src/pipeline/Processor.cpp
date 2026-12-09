@@ -1,7 +1,9 @@
 #include "pipeline/Processor.h"
 
+#include "gpu/DetectionKernels.h"
 #include "gpu/ImageKernels.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <stdexcept>
 
@@ -26,6 +28,14 @@ std::string ProcessingOptions::describe() const {
         std::snprintf(text, sizeof(text), "sharpen %.2g", static_cast<double>(sharpenAmount));
         add(text);
     }
+    if (detectMotion) {
+        add(drawMotion ? "motion detection (boxes drawn)" : "motion detection");
+    }
+    if (detectObjects()) {
+        add((std::string("object detection with ") + objectModel.filename().string() +
+             (drawObjects ? " (boxes drawn)" : ""))
+                .c_str());
+    }
     return steps;
 }
 
@@ -40,6 +50,23 @@ Processor::Processor(Size input, const ProcessingOptions& options)
             buffer = gpu::DeviceRgba(output_);
         }
     }
+    if (options_.detectMotion) {
+        motion_ = std::make_unique<gpu::MotionDetector>(input_, options_.motion);
+    }
+    if (options_.detectObjects()) {
+        objects_ = std::make_unique<ml::ObjectDetector>(options_.objectModel, options_.detector);
+    }
+}
+
+Processor::~Processor() = default;
+
+FrameAnalysis Processor::analysis(cudaStream_t stream) const {
+    FrameAnalysis result;
+    if (motion_) {
+        result.motion = motion_->boxes(stream);
+    }
+    result.objects = lastObjects_;
+    return result;
 }
 
 void Processor::process(gpu::Nv12View in, gpu::Nv12View out, cudaStream_t stream) {
@@ -63,6 +90,12 @@ void Processor::process(gpu::Nv12View in, gpu::Nv12View out, cudaStream_t stream
         throw std::logic_error("Processor: no free buffer");
     };
 
+    if (motion_) {
+        motion_->detect(in, stream); // On the input: boxes are in input pixels.
+    }
+    if (objects_) {
+        lastObjects_ = objects_->detect(in, stream);
+    }
     gpu::nv12ToRgba(in, rgbaIn_.view(), stream);
     gpu::RgbaView current = rgbaIn_.view();
 
@@ -83,6 +116,16 @@ void Processor::process(gpu::Nv12View in, gpu::Nv12View out, cudaStream_t stream
         gpu::gaussianBlur(current, result, blurred, options_.sharpenSigma, stream); // `result` is the temporary.
         gpu::unsharpMask(current, blurred, result, options_.sharpenAmount, stream);
         current = result;
+    }
+    if (motion_ && options_.drawMotion) {
+        // Straight from the detector's device-side box list: no host round trip.
+        const int thickness = std::max(2, output_.height / 360);
+        gpu::drawBoxes(current, motion_->deviceBoxes(), motion_->deviceBoxCount(), options_.motion.maxBoxes, input_,
+                       thickness, make_uchar4(255, 210, 0, 255), stream);
+    }
+    if (objects_ && options_.drawObjects) {
+        gpu::drawDetections(current, objects_->deviceDetections(), objects_->lastCount(), input_,
+                            std::max(2, output_.height / 300), stream);
     }
     gpu::rgbaToNv12(current, out, stream);
 }

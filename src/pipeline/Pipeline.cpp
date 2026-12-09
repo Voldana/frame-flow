@@ -64,6 +64,22 @@ codec::EncoderSettings encoderSettingsFor(const PipelineOptions& options, const 
     return settings;
 }
 
+/// Collects what the analysis steps found in the frame just processed (its stream has finished).
+void reportAnalysis(const PipelineOptions& options, const Processor& processor, cudaStream_t stream,
+                    std::int64_t frame, PipelineReport& report) {
+    if (!options.processing.detectMotion && !options.processing.detectObjects()) {
+        return;
+    }
+    const FrameAnalysis analysis = processor.analysis(stream);
+    report.framesWithMotion += analysis.motion.empty() ? 0 : 1;
+    report.motionBoxes += static_cast<std::int64_t>(analysis.motion.size());
+    report.framesWithObjects += analysis.objects.empty() ? 0 : 1;
+    report.objects += static_cast<std::int64_t>(analysis.objects.size());
+    if (options.onAnalysis) {
+        options.onAnalysis(frame, analysis);
+    }
+}
+
 PipelineReport runSequential(std::span<const std::uint8_t> input, VideoCodec inputCodec, const PipelineOptions& options,
                              Processor& processor, const codec::EncoderSettings& settings,
                              std::vector<std::uint8_t>& output) {
@@ -71,11 +87,12 @@ PipelineReport runSequential(std::span<const std::uint8_t> input, VideoCodec inp
     codec::NvEncoder encoder(settings);
     gpu::DeviceNv12 processed(processor.outputSize());
     const gpu::Stream stream;
-    codec::NvDecoder decoder(inputCodec, [&](gpu::Nv12View frame, std::int64_t) {
+    codec::NvDecoder decoder(inputCodec, [&](gpu::Nv12View frame, std::int64_t index) {
         const auto decodedAt = Clock::now();
         processor.process(frame, processed.view(), stream.get());
         stream.synchronize();
         report.processMs.add(millisecondsSince(decodedAt));
+        reportAnalysis(options, processor, stream.get(), index, report);
         const auto encodeStart = Clock::now();
         encoder.encode(processed.view(), output);
         report.encodeMs.add(millisecondsSince(encodeStart));
@@ -157,6 +174,7 @@ PipelineReport runThreaded(std::span<const std::uint8_t> input, VideoCodec input
                                   processedPool[static_cast<std::size_t>(*slot)].view(), stream.get());
                 stream.synchronize(); // NVENC reads the frame next, outside CUDA's stream ordering.
                 report.processMs.add(millisecondsSince(start));
+                reportAnalysis(options, processor, stream.get(), item->index, report);
                 freeDecoded.push(item->slot);
                 processed.push({*slot, item->index, item->decodedAt});
             }
@@ -214,6 +232,11 @@ PipelineReport runPipeline(std::span<const std::uint8_t> input, VideoCodec input
     report.seconds = millisecondsSince(start) / 1000.0;
     report.input = info;
     report.outputSize = processor.outputSize();
+    if (const ml::ObjectDetector* detector = processor.objectDetector()) {
+        report.detectPreprocessMs = detector->preprocessMs();
+        report.detectInferenceMs = detector->inferenceMs();
+        report.detectPostprocessMs = detector->postprocessMs();
+    }
     report.outputBytes = output.size() - outputStart;
     return report;
 }
@@ -239,7 +262,27 @@ std::vector<ImageNv12> decodeToHost(std::span<const std::uint8_t> input, VideoCo
     return frames;
 }
 
-std::vector<std::uint8_t> generateTestVideo(int frames, const codec::EncoderSettings& settings) {
+std::vector<std::uint8_t> generateFromImage(const ImageRgba& image, int frames, const codec::EncoderSettings& settings) {
+    if (!(image.size == settings.size)) {
+        throw std::invalid_argument("generateFromImage: the encoder size must match the image");
+    }
+    bindDevice();
+    codec::NvEncoder encoder(settings);
+    gpu::DeviceRgba rgba(image.size);
+    gpu::DeviceNv12 nv12(image.size);
+    rgba.upload(image);
+    const gpu::Stream stream;
+    gpu::rgbaToNv12(rgba.view(), nv12.view(), stream.get());
+    stream.synchronize();
+    std::vector<std::uint8_t> output;
+    for (int i = 0; i < frames; ++i) {
+        encoder.encode(nv12.view(), output);
+    }
+    encoder.flush(output);
+    return output;
+}
+
+std::vector<std::uint8_t> generateTestVideo(int frames, const codec::EncoderSettings& settings, Scene scene) {
     bindDevice();
     codec::NvEncoder encoder(settings);
     const gpu::Stream stream;
@@ -247,7 +290,7 @@ std::vector<std::uint8_t> generateTestVideo(int frames, const codec::EncoderSett
     gpu::DeviceNv12 nv12(settings.size);
     std::vector<std::uint8_t> output;
     for (int i = 0; i < frames; ++i) {
-        gpu::drawTestPattern(rgba.view(), i, stream.get());
+        gpu::drawTestPattern(rgba.view(), i, stream.get(), scene);
         gpu::rgbaToNv12(rgba.view(), nv12.view(), stream.get());
         stream.synchronize();
         encoder.encode(nv12.view(), output);

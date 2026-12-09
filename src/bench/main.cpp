@@ -5,8 +5,10 @@
 
 #include "codec/NvEncoder.h"
 #include "core/ImageCpu.h"
+#include "core/Motion.h"
 #include "core/Stats.h"
 #include "gpu/ImageKernels.h"
+#include "gpu/MotionDetector.h"
 #include "pipeline/Pipeline.h"
 
 #include <algorithm>
@@ -14,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -170,6 +173,26 @@ int run(const Options& options) {
     });
     kernelRow("Unsharp mask, sigma 1, amount 0.8", cpu, gpuTime, maxChannelDiff(cpuRgba, dOut.download()));
 
+    // ---- Motion detection on the motion scene -------------------------------------------------
+    {
+        const MotionParams params;
+        MotionDetectorCpu cpuMotion(size, params);
+        gpu::MotionDetector gpuMotion(size, params);
+        gpu::DeviceNv12 motionFrame(size);
+        ImageNv12 scene;
+        for (int f = 0; f <= 30; ++f) { // Past the warm-up, so the frame has moving objects.
+            scene = rgbaToNv12(testPattern(size, f, Scene::Motion));
+            motionFrame.upload(scene);
+            (void)cpuMotion.detect(scene);
+            gpuMotion.detect(motionFrame.view(), nullptr);
+        }
+        std::vector<MotionBox> cpuBoxes;
+        cpu = cpuMs([&] { cpuBoxes = cpuMotion.detect(scene); });
+        gpuTime = gpuMedianMs(kRuns, [&](cudaStream_t s) { gpuMotion.detect(motionFrame.view(), s); });
+        std::printf("| Motion detection (model, opening, labelling, %zu boxes) | %.1f | %.3f | %.0fx | - |\n",
+                    cpuBoxes.size(), cpu, gpuTime, cpu / gpuTime);
+    }
+
     // ---- Whole pipeline ----------------------------------------------------------------------
     pipeline::PipelineOptions pipelineOptions;
     pipelineOptions.processing.resize = smaller;
@@ -185,6 +208,41 @@ int run(const Options& options) {
         std::printf("| %s | %.0f | %.2f / %.2f |\n", threaded ? "3 threads, 4-frame pools" : "Sequential (1 thread)",
                     report.framesPerSecond(), report.latencyMs.percentile(50), report.latencyMs.percentile(95));
     }
+
+    // Motion detection in the pipeline, on a clip that actually moves.
+    const std::vector<std::uint8_t> motionClip = pipeline::generateTestVideo(options.frames, settings, Scene::Motion);
+    pipelineOptions.processing.detectMotion = true;
+    pipelineOptions.threaded = true;
+    std::vector<std::uint8_t> out;
+    const auto report = pipeline::runPipeline(motionClip, options.codec, pipelineOptions, out);
+    std::printf("| 3 threads, + motion detection and boxes (motion scene) | %.0f | %.2f / %.2f |\n",
+                report.framesPerSecond(), report.latencyMs.percentile(50), report.latencyMs.percentile(95));
+    std::printf("\nMotion scene: %lld of %lld frames with motion, %lld boxes; process stage %.2f ms per frame\n",
+                static_cast<long long>(report.framesWithMotion), static_cast<long long>(report.frames),
+                static_cast<long long>(report.motionBoxes), report.processMs.mean());
+
+#ifdef FRAMEFLOW_WITH_ONNXRUNTIME
+    // Object detection (YOLOX-S, 640x640) in the pipeline, when the model has been downloaded.
+    const std::filesystem::path model = "models/yolox_s.onnx";
+    if (std::filesystem::exists(model)) {
+        pipelineOptions.processing.detectMotion = false;
+        pipelineOptions.processing.objectModel = model;
+        std::vector<std::uint8_t> detectOut;
+        const auto detect = pipeline::runPipeline(motionClip, options.codec, pipelineOptions, detectOut);
+        std::printf("\n| Object detection (YOLOX-S 640x640, ONNX Runtime CUDA) | Median (ms) | p95 (ms) |\n");
+        std::printf("|---|---|---|\n");
+        std::printf("| Letterbox + NV12 to planar BGR (CUDA kernel) | %.3f | %.3f |\n",
+                    detect.detectPreprocessMs.percentile(50), detect.detectPreprocessMs.percentile(95));
+        std::printf("| Inference | %.2f | %.2f |\n", detect.detectInferenceMs.percentile(50),
+                    detect.detectInferenceMs.percentile(95));
+        std::printf("| Decode (CUDA kernel) + NMS | %.3f | %.3f |\n", detect.detectPostprocessMs.percentile(50),
+                    detect.detectPostprocessMs.percentile(95));
+        std::printf("| Whole pipeline, 3 threads, + detection and boxes | %.0f fps | latency %.2f |\n",
+                    detect.framesPerSecond(), detect.latencyMs.percentile(50));
+    } else {
+        std::printf("\nObject detection skipped: %s not found (see the README)\n", model.string().c_str());
+    }
+#endif
     return 0;
 }
 
