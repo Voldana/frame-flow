@@ -4,6 +4,7 @@
 // speed: the GPU kernels are tested against them, and the benchmark compares against them.
 
 #include "core/Image.h"
+#include "core/PixelMath.h"
 
 #include <vector>
 
@@ -25,8 +26,8 @@ inline constexpr int kMaxBlurRadius = 16;
 /// Unsharp mask: out = in + amount * (in - blur(in)).
 [[nodiscard]] ImageRgba unsharpMask(const ImageRgba& image, float sigma, float amount);
 
-/// Synthetic test frame (see testPatternPixel).
-[[nodiscard]] ImageRgba testPattern(Size size, int frame);
+/// Synthetic test frame (see testPatternPixel and motionScenePixel in PixelMath.h).
+[[nodiscard]] ImageRgba testPattern(Size size, int frame, Scene scene = Scene::Pattern);
 
 /// Peak signal-to-noise ratio of the luma planes, in dB (infinity for identical images).
 [[nodiscard]] double lumaPsnr(const ImageNv12& a, const ImageNv12& b);

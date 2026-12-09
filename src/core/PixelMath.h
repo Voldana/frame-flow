@@ -91,4 +91,73 @@ FF_HD inline void testPatternPixel(int x, int y, int width, int height, int fram
     b = toByte(fb);
 }
 
+/// Synthetic surveillance-style scene for motion detection: a fixed textured background with a little
+/// per-frame sensor noise, and three objects moving at different speeds (a disc crossing left to right,
+/// a box moving diagonally and bouncing, and a small square that appears from frame 120 on).
+FF_HD inline void motionScenePixel(int x, int y, int width, int height, int frame, std::uint8_t& r, std::uint8_t& g,
+                                   std::uint8_t& b) {
+    const float u = static_cast<float>(x) / static_cast<float>(width);
+    const float v = static_cast<float>(y) / static_cast<float>(height);
+
+    // Static background: soft gradient plus floor tiles.
+    const bool tile = ((static_cast<int>(u * 16.0f) + static_cast<int>(v * 9.0f)) & 1) != 0;
+    float fr = 70.0f + 60.0f * v + (tile ? 12.0f : 0.0f);
+    float fg = 80.0f + 40.0f * u + (tile ? 12.0f : 0.0f);
+    float fb = 90.0f + 30.0f * (1.0f - v) + (tile ? 12.0f : 0.0f);
+
+    const float aspect = static_cast<float>(width) / static_cast<float>(height);
+    const float f = static_cast<float>(frame);
+
+    // Disc crossing left to right, wrapping around.
+    const float discX = fmodf(0.002f * f, 1.3f) - 0.15f;
+    const float dx = (u - discX) * aspect;
+    const float dy = v - 0.35f;
+    if (dx * dx + dy * dy < 0.008f) {
+        // Orange, clearly brighter than the background: motion detection looks at luma only, so an object
+        // with the background's brightness would be invisible to it, whatever its colour.
+        fr = 250.0f;
+        fg = 140.0f;
+        fb = 40.0f;
+    }
+
+    // Box bouncing diagonally (triangle waves).
+    const float tx = fmodf(0.0035f * f, 2.0f);
+    const float ty = fmodf(0.0027f * f + 0.6f, 2.0f);
+    const float boxX = 0.1f + 0.7f * (tx < 1.0f ? tx : 2.0f - tx);
+    const float boxY = 0.5f + 0.35f * (ty < 1.0f ? ty : 2.0f - ty) - 0.1f;
+    if (u > boxX && u < boxX + 0.08f && v > boxY && v < boxY + 0.12f) {
+        fr = 40.0f;
+        fg = 200.0f;
+        fb = 90.0f;
+    }
+
+    // Small square appearing at frame 120, drifting up.
+    if (frame >= 120) {
+        const float sy = 0.9f - 0.0015f * (f - 120.0f);
+        if (u > 0.82f && u < 0.85f && v > sy && v < sy + 0.05f) {
+            fr = fg = fb = 240.0f;
+        }
+    }
+
+    // Deterministic sensor noise of +-3 levels, different every frame.
+    const unsigned hash = (static_cast<unsigned>(x) * 73856093u) ^ (static_cast<unsigned>(y) * 19349663u) ^
+                          (static_cast<unsigned>(frame) * 83492791u);
+    const float noise = static_cast<float>((hash >> 7) % 7u) - 3.0f;
+
+    r = toByte(fr + noise);
+    g = toByte(fg + noise);
+    b = toByte(fb + noise);
+}
+
+enum class Scene { Pattern, Motion };
+
+FF_HD inline void scenePixel(Scene scene, int x, int y, int width, int height, int frame, std::uint8_t& r,
+                             std::uint8_t& g, std::uint8_t& b) {
+    if (scene == Scene::Motion) {
+        motionScenePixel(x, y, width, height, frame, r, g, b);
+    } else {
+        testPatternPixel(x, y, width, height, frame, r, g, b);
+    }
+}
+
 } // namespace ff

@@ -141,7 +141,7 @@ __global__ void unsharpKernel(RgbaView in, RgbaView blurred, RgbaView out, float
     row(out.data, out.pitch, y)[x] = rgba(sharpen(p.x, s.x), sharpen(p.y, s.y), sharpen(p.z, s.z));
 }
 
-__global__ void testPatternKernel(RgbaView out, int frame) {
+__global__ void testPatternKernel(RgbaView out, int frame, Scene scene) {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= out.size.width || y >= out.size.height) {
@@ -150,7 +150,7 @@ __global__ void testPatternKernel(RgbaView out, int frame) {
     std::uint8_t r = 0;
     std::uint8_t g = 0;
     std::uint8_t b = 0;
-    testPatternPixel(x, y, out.size.width, out.size.height, frame, r, g, b);
+    scenePixel(scene, x, y, out.size.width, out.size.height, frame, r, g, b);
     row(out.data, out.pitch, y)[x] = rgba(r, g, b);
 }
 
@@ -210,8 +210,8 @@ void unsharpMask(RgbaView in, RgbaView blurred, RgbaView out, float amount, cuda
     checkLaunch();
 }
 
-void drawTestPattern(RgbaView out, int frame, cudaStream_t stream) {
-    testPatternKernel<<<gridFor(out.size), kBlock, 0, stream>>>(out, frame);
+void drawTestPattern(RgbaView out, int frame, cudaStream_t stream, Scene scene) {
+    testPatternKernel<<<gridFor(out.size), kBlock, 0, stream>>>(out, frame, scene);
     checkLaunch();
 }
 

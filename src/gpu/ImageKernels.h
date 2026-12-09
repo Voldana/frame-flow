@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/PixelMath.h"
 #include "gpu/DeviceImage.h"
 
 #include <cuda_runtime.h>
@@ -20,6 +21,6 @@ void gaussianBlur(RgbaView in, RgbaView temp, RgbaView out, float sigma, cudaStr
 /// out = in + amount * (in - blurred).
 void unsharpMask(RgbaView in, RgbaView blurred, RgbaView out, float amount, cudaStream_t stream);
 /// Synthetic test frame `frame` (same formula as the CPU testPattern()).
-void drawTestPattern(RgbaView out, int frame, cudaStream_t stream);
+void drawTestPattern(RgbaView out, int frame, cudaStream_t stream, Scene scene = Scene::Pattern);
 
 } // namespace ff::gpu

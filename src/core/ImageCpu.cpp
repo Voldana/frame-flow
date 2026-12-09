@@ -156,14 +156,14 @@ ImageRgba unsharpMask(const ImageRgba& image, float sigma, float amount) {
     return out;
 }
 
-ImageRgba testPattern(Size size, int frame) {
+ImageRgba testPattern(Size size, int frame, Scene scene) {
     ImageRgba out(size);
     for (int y = 0; y < size.height; ++y) {
         for (int x = 0; x < size.width; ++x) {
             std::uint8_t r = 0;
             std::uint8_t g = 0;
             std::uint8_t b = 0;
-            testPatternPixel(x, y, size.width, size.height, frame, r, g, b);
+            scenePixel(scene, x, y, size.width, size.height, frame, r, g, b);
             out.at(x, y) = packRgba(r, g, b);
         }
     }
